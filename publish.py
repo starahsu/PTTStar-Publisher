@@ -751,6 +751,11 @@ def print_publish_plan(plan):
 
 
 def check_required_publish_env():
+    if not os.getenv("R2_ENDPOINT_URL"):
+        account_id = (os.getenv("ACCOUNT_ID") or os.getenv("R2_ACCOUNT_ID") or "").strip()
+        if account_id:
+            os.environ["R2_ENDPOINT_URL"] = f"https://{account_id}.r2.cloudflarestorage.com"
+
     required = [
         "R2_ACCESS_KEY_ID",
         "R2_SECRET_ACCESS_KEY",
