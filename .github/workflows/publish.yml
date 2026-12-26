@@ -12,6 +12,15 @@ on:
         required: true
         type: boolean
         default: true
+      signed_v2:
+        description: "Opt in to the approved signed V2 release route"
+        required: true
+        type: boolean
+        default: false
+      approved_sums_sha256:
+        description: "Approved signed source SHA256SUMS digest (V2 only)"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -40,14 +49,14 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Dry Run
-        if: ${{ inputs.dry_run }}
+        if: ${{ inputs.dry_run && !inputs.signed_v2 }}
         env:
           TAG: ${{ inputs.tag }}
           SOURCE_REPO_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
         run: python publish.py --tag "$TAG" --dry-run
 
       - name: Publish to R2 and purge Cloudflare cache
-        if: ${{ !inputs.dry_run }}
+        if: ${{ !inputs.dry_run && !inputs.signed_v2 }}
         env:
           TAG: ${{ inputs.tag }}
           SOURCE_REPO_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
@@ -58,3 +67,26 @@ jobs:
           CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
         run: python publish.py --tag "$TAG"
+
+      - name: Approved signed V2 release
+        if: ${{ inputs.signed_v2 }}
+        env:
+          TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          APPROVED_SUMS: ${{ inputs.approved_sums_sha256 }}
+          SOURCE_REPO_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          PTTSTAR_V2_SIGNING_KEY: ${{ secrets.PTTSTAR_V2_SIGNING_KEY }}
+          PTTSTAR_V2_PUBLIC_KEY: ${{ vars.PTTSTAR_V2_PUBLIC_KEY }}
+          PTTSTAR_V2_MINIMUM_VERSION: ${{ vars.PTTSTAR_V2_MINIMUM_VERSION }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            python publish.py --tag "$TAG" --signed-v2 --approved-sums-sha256 "$APPROVED_SUMS" --dry-run
+          else
+            python publish.py --tag "$TAG" --signed-v2 --approved-sums-sha256 "$APPROVED_SUMS"
+          fi
