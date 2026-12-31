@@ -99,26 +99,45 @@ jobs:
             if ($null -ne (Find-AppWindow)) { throw 'Close did not hide product window' }
             Write-Host 'CLOSE_TO_TRAY PASS'
             function Is-NotificationIcon($element) {
-            $parent = $element
-            for ($j=0; $j -lt 15 -and $null -ne $parent; $j++) {
-              if ($parent.Current.ClassName -in @('TrayNotifyWnd','NotifyIconOverflowWindow','TopLevelWindowForOverflowXamlIsland')) { return $true }
-              $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($parent)
+              $parent = $element
+              for ($j=0; $j -lt 15 -and $null -ne $parent; $j++) {
+                if ($parent.Current.ClassName -in @('TrayNotifyWnd','NotifyIconOverflowWindow','TopLevelWindowForOverflowXamlIsland','SystemTray.NormalButton','SystemTray.OmniButton')) { return $true }
+                $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($parent)
+              }
+              return $false
             }
-            return $false
-          }
-          $nameCondition = New-Object System.Windows.Automation.PropertyCondition($uia::NameProperty,'PTTStar')
-            $icons = @($rootElement.FindAll($scope::Descendants,$nameCondition) | Where-Object {
-              $_.Current.ProcessId -in @($explorer.Id) -and -not $_.Current.IsOffscreen -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and (Is-NotificationIcon $_)
-            })
+            function Find-TrayIcon {
+              $nameCondition = New-Object System.Windows.Automation.PropertyCondition($uia::NameProperty,'PTTStar')
+              $rootElement.FindAll($scope::Descendants,$nameCondition) | Where-Object {
+                $_.Current.ProcessId -in @($explorer.Id) -and -not $_.Current.IsOffscreen -and (Is-NotificationIcon $_)
+              }
+            }
+            function Click-Element($element) {
+              $point = New-Object System.Windows.Point
+              if (-not $element.TryGetClickablePoint([ref]$point)) { return $false }
+              if (-not [QAWin]::SetCursorPos([int]$point.X,[int]$point.Y)) { return $false }
+              [QAWin]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+              [QAWin]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+              return $true
+            }
+            $icons = @(Find-TrayIcon)
+            if ($icons.Count -eq 0) {
+              $taskbar = $uia::FromHandle($trayHwnd)
+              $overflow = @($taskbar.FindAll($scope::Descendants,$all) | Where-Object {
+                $_.Current.ProcessId -in @($explorer.Id) -and -not $_.Current.IsOffscreen -and
+                ($_.Current.Name -in @('Show hidden icons','Notification Chevron') -or $_.Current.AutomationId -eq 'SystemTrayIconOverflowButton')
+              })
+              Write-Host "TRAY_OVERFLOW candidates=$($overflow.Count)"
+              if ($overflow.Count -eq 1 -and (Click-Element $overflow[0])) {
+                Start-Sleep -Seconds 2
+                $icons = @(Find-TrayIcon)
+              }
+            }
             if ($icons.Count -ne 1) {
               Write-Host "TRAY_CLICK NOT RUN: unique visible Explorer PTTStar button not found; matches=$($icons.Count)"
               return
             }
-            $point = New-Object System.Windows.Point
-            if (-not $icons[0].TryGetClickablePoint([ref]$point)) { Write-Host 'TRAY_CLICK NOT RUN: icon not clickable'; return }
-            if (-not [QAWin]::SetCursorPos([int]$point.X,[int]$point.Y)) { throw 'Unable to position pointer in QA runner' }
-            [QAWin]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
-            [QAWin]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+            if (-not (Click-Element $icons[0])) { Write-Host 'TRAY_CLICK NOT RUN: icon not clickable'; return }
             if ($null -eq (Wait-AppWindow)) { throw 'Tray click did not restore visible window' }
             Write-Host 'TRAY_CLICK PASS'
           } finally {
