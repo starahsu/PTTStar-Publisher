@@ -38,6 +38,10 @@ jobs:
           using System.Runtime.InteropServices;
           public static class QAWin {
             [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls,string title);
+            [DllImport("user32.dll")] public static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
             [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
             [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
           }
@@ -74,12 +78,21 @@ jobs:
             Write-Host 'UIA_TREE PASS'
             if ($term.Count -eq 0) { Write-Host 'TERMINAL_TEXT NOT RUN: no offline terminal document (no login attempted)' }
             else { Write-Host 'TERMINAL_TEXT PASS (offline startup only)' }
-            $pattern = $null
-            if (-not $w.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern,[ref]$pattern)) {
-              Write-Host 'TRAY NOT RUN: WindowPattern missing'
-              return
+            $trayHwnd = [QAWin]::FindWindow('Shell_TrayWnd',$null)
+            Write-Host "EXPLORER_TASKBAR present=$($trayHwnd -ne [IntPtr]::Zero)"
+            if ($trayHwnd -eq [IntPtr]::Zero) { Write-Host 'TRAY NOT RUN: no native taskbar'; return }
+            $hwnd = [IntPtr]$w.Current.NativeWindowHandle
+            [void][QAWin]::SetForegroundWindow($hwnd)
+            Start-Sleep -Milliseconds 300
+            if ([QAWin]::GetForegroundWindow() -ne $hwnd) { Write-Host 'TRAY NOT RUN: cannot foreground exact product window'; return }
+            # Use an actual Alt+F4, not UIA WindowPattern.Close, which can bypass Qt spontaneous close.
+            try {
+              [QAWin]::keybd_event(0x12,0,0,[UIntPtr]::Zero)
+              [QAWin]::keybd_event(0x73,0,0,[UIntPtr]::Zero)
+            } finally {
+              [QAWin]::keybd_event(0x73,0,2,[UIntPtr]::Zero)
+              [QAWin]::keybd_event(0x12,0,2,[UIntPtr]::Zero)
             }
-            $pattern.Close()
             Start-Sleep -Seconds 4
             $p.Refresh()
             if ($p.HasExited) { throw 'Close exited app instead of retaining process in tray' }
