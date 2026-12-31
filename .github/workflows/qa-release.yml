@@ -1,0 +1,114 @@
+name: Windows released-binary desktop QA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: released-windows-desktop-qa
+  cancel-in-progress: false
+jobs:
+  desktop:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Check public release and test native accessibility and tray
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'pttstar-beta10-qa'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $zip = Join-Path $root 'release.zip'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://download.ptt-star.com/PTTStar-4.1.0-beta.10.zip' -OutFile $zip -TimeoutSec 120
+          $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          if ($sha -ne '41511182e3c729c05e7d8f94907aba5215ca421f4e1cadd986e24c6ee9751caf') { throw 'Release checksum mismatch' }
+          Write-Host "RELEASE_HASH PASS $sha"
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $root 'app')
+          $exes = @(Get-ChildItem (Join-Path $root 'app') -Recurse -File -Filter PTTStar.exe)
+          if ($exes.Count -ne 1) { throw 'Expected exactly one PTTStar.exe' }
+          $session = (Get-Process -Id $PID).SessionId
+          $explorer = @(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)
+          Write-Host "RUNNER session=$session explorer=$($explorer.Count) interactive=$([Environment]::UserInteractive)"
+          if ($session -eq 0 -or $explorer.Count -eq 0 -or -not [Environment]::UserInteractive) {
+            Write-Host 'NATIVE_DESKTOP NOT RUN: no interactive Explorer session'
+            exit 0
+          }
+          Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class QAWin {
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
+          }
+          '@
+          $p = Start-Process -FilePath $exes[0].FullName -WorkingDirectory $exes[0].DirectoryName -PassThru
+          $uia = [System.Windows.Automation.AutomationElement]
+          $scope = [System.Windows.Automation.TreeScope]
+          $all = [System.Windows.Automation.Condition]::TrueCondition
+          $rootElement = $uia::RootElement
+          $procCondition = New-Object System.Windows.Automation.PropertyCondition($uia::ProcessIdProperty,$p.Id)
+          function Find-AppWindow {
+            $windows = $rootElement.FindAll($scope::Children,$procCondition)
+            foreach ($w in $windows) {
+              if ([QAWin]::IsWindowVisible([IntPtr]$w.Current.NativeWindowHandle) -and -not $w.Current.IsOffscreen) { return $w }
+            }
+          }
+          function Wait-AppWindow {
+            for ($i=0; $i -lt 30; $i++) {
+              $p.Refresh()
+              if ($p.HasExited) { return }
+              $w = Find-AppWindow
+              if ($null -ne $w) { return $w }
+              Start-Sleep -Seconds 1
+            }
+          }
+          try {
+            $w = Wait-AppWindow
+            if ($null -eq $w) { throw 'No visible product window' }
+            Write-Host "NATIVE_WINDOW PASS"
+            $children = $w.FindAll($scope::Descendants,$all)
+            $term = @($children | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document -and $_.GetCurrentPropertyValue($uia::IsTextPatternAvailableProperty) })
+            Write-Host "UIA_TREE descendants=$($children.Count) document_text=$($term.Count)"
+            if ($children.Count -eq 0) { throw 'UIA tree has no descendants' }
+            Write-Host 'UIA_TREE PASS'
+            if ($term.Count -eq 0) { Write-Host 'TERMINAL_TEXT NOT RUN: no offline terminal document (no login attempted)' }
+            else { Write-Host 'TERMINAL_TEXT PASS (offline startup only)' }
+            $pattern = $null
+            if (-not $w.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern,[ref]$pattern)) {
+              Write-Host 'TRAY NOT RUN: WindowPattern missing'
+              return
+            }
+            $pattern.Close()
+            Start-Sleep -Seconds 4
+            $p.Refresh()
+            if ($p.HasExited) { throw 'Close exited app instead of retaining process in tray' }
+            if ($null -ne (Find-AppWindow)) { throw 'Close did not hide product window' }
+            Write-Host 'CLOSE_TO_TRAY PASS'
+            function Is-NotificationIcon($element) {
+            $parent = $element
+            for ($j=0; $j -lt 15 -and $null -ne $parent; $j++) {
+              if ($parent.Current.ClassName -in @('TrayNotifyWnd','NotifyIconOverflowWindow','TopLevelWindowForOverflowXamlIsland')) { return $true }
+              $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($parent)
+            }
+            return $false
+          }
+          $nameCondition = New-Object System.Windows.Automation.PropertyCondition($uia::NameProperty,'PTTStar')
+            $icons = @($rootElement.FindAll($scope::Descendants,$nameCondition) | Where-Object {
+              $_.Current.ProcessId -in @($explorer.Id) -and -not $_.Current.IsOffscreen -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and (Is-NotificationIcon $_)
+            })
+            if ($icons.Count -ne 1) {
+              Write-Host "TRAY_CLICK NOT RUN: unique visible Explorer PTTStar button not found; matches=$($icons.Count)"
+              return
+            }
+            $point = New-Object System.Windows.Point
+            if (-not $icons[0].TryGetClickablePoint([ref]$point)) { Write-Host 'TRAY_CLICK NOT RUN: icon not clickable'; return }
+            if (-not [QAWin]::SetCursorPos([int]$point.X,[int]$point.Y)) { throw 'Unable to position pointer in QA runner' }
+            [QAWin]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+            [QAWin]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+            if ($null -eq (Wait-AppWindow)) { throw 'Tray click did not restore visible window' }
+            Write-Host 'TRAY_CLICK PASS'
+          } finally {
+            $p.Refresh()
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          }
